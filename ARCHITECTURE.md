@@ -159,7 +159,7 @@ Pass 2 cuts the reads into work units (`units`, `work::work_units`):
 
 The units of all packs and the loose units are one queue. The `rayon` thread pool reads the units in parallel. The workers borrow the open pack files and the result of pass 1, and they only read them. No worker changes the `ObjectContainer` during pass 2.
 
-Each worker keeps its results in its own `Parsed`: the `CommitRaw` records, the tag names and targets, a `TreeEntriesBuilder`, and a `NameStore`. Workers do not share a name store, and they do not use locks for names. A `Parsed` is for one worker, not for one unit: its arrays are a few large allocations. One set for each unit (1,735 units for linux) made the peak memory 3.4 GB higher.
+Each worker keeps its results in its own `Parsed`: the `CommitRaw` records, the tag names and targets, a `TreeEntriesBuilder`, and a `NameStore`. Because each worker has its own name store, names need no locks. A `Parsed` is for one worker, not for one unit: its arrays are a few large allocations. One set for each unit (1,735 units for linux) made the peak memory 3.4 GB higher.
 
 `main.rs` sets the number of threads (`parser::default_threads`): a quarter of the hardware threads, but up to 8 on a small computer, and always one fewer than the computer has. On 128 hardware threads, pass 2 is not faster with more than about 32 threads, and each thread adds to the peak memory. The `RAYON_NUM_THREADS` environment variable sets a different number.
 
