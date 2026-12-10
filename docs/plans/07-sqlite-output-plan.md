@@ -36,7 +36,7 @@ Record the decision in the step report.
 - References that can point to more than one type (tag target, ref target, reflog target, object copy) use two columns: `*_type` and `*_id`. These columns have no foreign key.
 - A view `objects` joins the four object tables with `UNION ALL`. Use it for queries such as "largest object of any type".
 - A tree edge stores the entry name and mode. It does not store a path id.
-- Write names from the `NameStore` of step 4.1. Do not copy them to new `Vec<u8>` values before the write.
+- Write names straight from the `NameStore` of step 4.1, as borrowed bytes, not as new `Vec<u8>` values.
 - Do not write `NameId` values (step 4.1). Give the rows of the `names` table ids in the sort order of the name bytes. Make a table from `NameId` to this id for the write.
 - A path in memory is a parent and a name (step 6). Write `paths.name` from the `NameStore`. Make `paths.full_path` from the parent chain during the write.
 - `liveness` values: 0 = `Unreachable`, 1 = `ReflogOnly`, 2 = `IndexOnly`, 3 = `Ref`. Write these values to the `meta` table too.

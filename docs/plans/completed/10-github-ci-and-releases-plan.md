@@ -69,7 +69,7 @@ A trial repair of all three (in a temporary copy, not committed) made all tests 
 - Archive names: `git-dag-parser-v<version>-<target>.<tar.gz|zip>`.
 - Each archive contains only the binary, `README.md`, and `LICENSE`. The source workflow also packages install scripts and a document. This project has none.
 - Make the tests portable. Do not skip tests on Windows or macOS.
-- Do not copy the other jobs of the source workflow. Add a `bench` job in their place (see item 4).
+- Leave out the other jobs of the source workflow. Add a `bench` job in their place (see item 4).
 
 The jobs:
 
