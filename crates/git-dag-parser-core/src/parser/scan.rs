@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use memmap2::Mmap;
 use rayon::prelude::*;
 use tracing::{info, warn};
@@ -326,6 +326,14 @@ pub fn scan_repository(git_dir: &Path) -> Result<Scanned> {
             .with_context(|| format!("Failed to parse index of {}", file.pack.name))?;
         let data = unsafe { Mmap::map(&fs::File::open(&file.pack_path)?)? };
         verify_pack_header(&data).with_context(|| format!("Bad pack {}", file.pack.name))?;
+        // The end of a pack that was cut short can be in a blob, which is
+        // never inflated, so nothing else would find it
+        if !data.ends_with(&index.pack_checksum) {
+            bail!(
+                "Bad pack {}: its checksum does not match its index, so it may be truncated",
+                file.pack.name
+            );
+        }
         packs.push(OpenPack {
             file,
             index,
