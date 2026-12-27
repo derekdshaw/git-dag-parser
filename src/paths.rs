@@ -470,9 +470,15 @@ mod tests {
 
     #[test]
     fn path_ids_follow_the_order_of_the_full_path_bytes() {
-        // `src-x` sorts before `src/z`: `-` is 0x2D and `/` is 0x2F
+        // `src-x` sorts before `src/z`, and `src0` after it: `-` is 0x2D,
+        // `/` is 0x2F and `0` is 0x30
         let (entries, names) = tree_entries(&[
-            vec![E::T(1, "src"), E::B(0, "src-x"), E::B(1, "a.txt")],
+            vec![
+                E::T(1, "src"),
+                E::B(0, "src-x"),
+                E::B(1, "a.txt"),
+                E::B(4, "src0"),
+            ],
             vec![E::B(2, "z"), E::T(2, "deep")],
             vec![E::B(3, "f")],
         ]);
@@ -481,7 +487,7 @@ mod tests {
             &entries,
             &names,
             &[0, 0, 0],
-            &[0, 0, 0, 0],
+            &[0, 0, 0, 0, 0],
         );
         let all: Vec<String> = (0..p.paths.len() as u32)
             .map(|id| String::from_utf8(p.bytes(id, &names)).unwrap())
@@ -495,7 +501,8 @@ mod tests {
                 "src-x",
                 "src/deep",
                 "src/deep/f",
-                "src/z"
+                "src/z",
+                "src0"
             ]
         );
         assert_eq!(

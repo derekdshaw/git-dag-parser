@@ -159,6 +159,7 @@ fn resolve_tags(hash_index: &HashIndex, container: &mut ObjectContainer) {
 }
 
 #[cfg(feature = "bench")]
+#[mutants::skip]
 mod benches {
     use std::path::Path;
 

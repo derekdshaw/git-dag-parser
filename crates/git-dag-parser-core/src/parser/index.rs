@@ -511,6 +511,31 @@ mod tests {
     }
 
     #[test]
+    fn version_4_reads_a_strip_count_with_a_zero_last_byte() {
+        // Strips 128 bytes, the varint 0x80 0x00: its zero is not the end
+        // of the name
+        let long = [b'x'; 128];
+        let data = index_file(
+            4,
+            &[(REGULAR, h(1), &long, false), (REGULAR, h(2), b"y", false)],
+            &[(b"TREE", tree_node(b"", 2, 0, Some(h(9))))],
+        );
+        let index = parse_index(&data).unwrap();
+        assert_eq!(hashes(&index.entries), vec![h(1), h(2)]);
+        assert_eq!(index.extension_hashes, vec![h(9)]);
+    }
+
+    #[test]
+    fn an_extension_that_goes_into_the_checksum_is_an_error() {
+        let mut data = index_file(2, &[], &[(b"UNTR", vec![7; 4])]);
+        assert!(parse_index(&data).is_ok());
+        let size = 12 + 7;
+        assert_eq!(data[size], 4);
+        data[size] = 5;
+        assert!(parse_index(&data).is_err());
+    }
+
+    #[test]
     fn resolve_undo_gives_the_blob_of_each_stage_that_has_one() {
         let mut reuc = b"conflict.txt\x00100644\x00100644\x00100644\x00".to_vec();
         reuc.extend(h(21));
@@ -581,6 +606,21 @@ mod tests {
         let set: Vec<usize> = (0..bits.len()).filter(|&i| bits[i]).collect();
         let want: Vec<usize> = (0..64).chain([64, 66]).collect();
         assert_eq!(set, want);
+    }
+
+    #[test]
+    fn read_ewah_ignores_a_set_bit_past_the_last_bit() {
+        let (bits, _) = read_ewah(&ewah(3, &[1, 3])).unwrap();
+        assert_eq!(bits, vec![false, true, false]);
+    }
+
+    #[test]
+    fn a_link_can_have_no_bitmaps() {
+        let link = Link {
+            shared: h(0xAB),
+            ..Link::default()
+        };
+        assert_eq!(read_link(&h(0xAB)).unwrap(), link);
     }
 
     #[test]
@@ -660,8 +700,23 @@ mod tests {
     }
 
     #[test]
-    fn no_index_file_gives_no_roots() {
+    fn a_link_with_a_zero_hash_has_no_shared_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = index_file(
+            2,
+            &[(REGULAR, h(1), b"a", false)],
+            &[(b"link", h(0).to_vec())],
+        );
+        fs::write(dir.path().join("index"), data).unwrap();
+        assert_eq!(read_index(dir.path()).unwrap(), vec![h(1)]);
+    }
+
+    #[test]
+    fn no_index_file_gives_no_roots_but_one_that_cannot_be_read_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(read_index(dir.path()).unwrap().is_empty());
+        // A read of a directory fails, also for root
+        fs::create_dir(dir.path().join("index")).unwrap();
+        assert!(read_index(dir.path()).is_err());
     }
 }

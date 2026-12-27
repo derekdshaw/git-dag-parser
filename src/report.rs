@@ -521,6 +521,8 @@ mod tests {
         assert_eq!(date(0), "1970-01-01");
         assert_eq!(date(951_782_400), "2000-02-29");
         assert_eq!(date(1_762_905_599), "2025-11-11");
+        // 2100 is not a leap year
+        assert_eq!(date(4_107_542_400), "2100-03-01");
         assert_eq!(date(-1), "1969-12-31");
     }
 }

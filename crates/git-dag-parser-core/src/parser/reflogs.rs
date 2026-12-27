@@ -157,6 +157,10 @@ mod tests {
     fn parse_line_rejects_a_bad_line() {
         assert!(parse_line(b"HEAD", b"").is_none());
         assert!(parse_line(b"HEAD", format!("{A} {B}").as_bytes()).is_none());
+        let no_first_space = format!("{A}x{B} Doe <d@e> 1 +0000");
+        assert!(parse_line(b"HEAD", no_first_space.as_bytes()).is_none());
+        let no_second_space = format!("{A} {B}xDoe <d@e> 1 +0000");
+        assert!(parse_line(b"HEAD", no_second_space.as_bytes()).is_none());
         let no_time = format!("{A} {B} Doe <d@e>\tmsg");
         assert!(parse_line(b"HEAD", no_time.as_bytes()).is_none());
     }

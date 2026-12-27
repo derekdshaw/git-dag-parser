@@ -348,7 +348,9 @@ pub fn scan_pack(pack_data: &[u8], index: &PackIndex) -> Result<(Vec<ScannedEntr
     if pack_data.len() < 12 + HASH_LEN {
         return Err(anyhow!("Pack file too small"));
     }
-    let pack_end = (pack_data.len() - HASH_LEN) as u64;
+    // Without the trailer, so an entry that runs into it is an error
+    let pack_data = &pack_data[..pack_data.len() - HASH_LEN];
+    let pack_end = pack_data.len() as u64;
 
     let mut order: Vec<usize> = (0..index.entries.len()).collect();
     order.par_sort_unstable_by_key(|&i| index.entries[i].offset);
@@ -417,7 +419,8 @@ fn read_head(
     offset: usize,
     inflater: &mut Decompress,
 ) -> Result<Head> {
-    let (obj_type, obj_size, header_len) = parse_object_header(&pack_data[offset..])?;
+    let entry = pack_data.get(offset..).ok_or_else(past_the_end)?;
+    let (obj_type, obj_size, header_len) = parse_object_header(entry)?;
     if obj_type != OBJ_OFS_DELTA && obj_type != OBJ_REF_DELTA {
         return Ok(Head {
             size: obj_size,
@@ -455,9 +458,15 @@ fn delta_base(
 ) -> Result<(usize, usize)> {
     if obj_type == OBJ_OFS_DELTA {
         let (relative, header_len) = parse_ofs_delta_header(&pack_data[data_start..])?;
-        Ok((offset - relative, data_start + header_len))
+        let base_offset = offset
+            .checked_sub(relative)
+            .ok_or(ParseError::DeltaBaseNotFound(offset as u64))?;
+        Ok((base_offset, data_start + header_len))
     } else {
-        let base_hash: ObjectHash = pack_data[data_start..data_start + HASH_LEN].try_into()?;
+        let base_hash: ObjectHash = pack_data
+            .get(data_start..data_start + HASH_LEN)
+            .ok_or_else(past_the_end)?
+            .try_into()?;
         let base_offset = index
             .offset_of(&base_hash)
             .ok_or_else(|| ParseError::ObjectNotFound(hex::encode(base_hash)))?;
@@ -499,10 +508,14 @@ fn delta_result_size(inflater: &mut Decompress, compressed: &[u8]) -> Result<u64
     Ok(size)
 }
 
+fn past_the_end() -> anyhow::Error {
+    anyhow!("Pack entry runs past the end of the pack")
+}
+
 /// Parse the variable-length object header
 fn parse_object_header(data: &[u8]) -> Result<(u8, u64, usize)> {
     let mut pos = 0;
-    let mut byte = data[pos];
+    let mut byte = *data.get(pos).ok_or_else(past_the_end)?;
     pos += 1;
 
     let obj_type = (byte >> 4) & 0x07;
@@ -510,7 +523,7 @@ fn parse_object_header(data: &[u8]) -> Result<(u8, u64, usize)> {
     let mut shift = 4;
 
     while byte & 0x80 != 0 {
-        byte = data[pos];
+        byte = *data.get(pos).ok_or_else(past_the_end)?;
         pos += 1;
         size |= ((byte & 0x7f) as u64) << shift;
         shift += 7;
@@ -522,13 +535,13 @@ fn parse_object_header(data: &[u8]) -> Result<(u8, u64, usize)> {
 /// Parse the offset for OFS_DELTA objects
 fn parse_ofs_delta_header(data: &[u8]) -> Result<(usize, usize)> {
     let mut pos = 0;
-    let mut byte = data[pos];
+    let mut byte = *data.get(pos).ok_or_else(past_the_end)?;
     pos += 1;
 
     let mut offset = (byte & 0x7f) as usize;
 
     while byte & 0x80 != 0 {
-        byte = data[pos];
+        byte = *data.get(pos).ok_or_else(past_the_end)?;
         pos += 1;
         offset = ((offset + 1) << 7) | ((byte & 0x7f) as usize);
     }
@@ -542,7 +555,9 @@ fn parse_ofs_delta_header(data: &[u8]) -> Result<(usize, usize)> {
 /// stream, as in a pack, where the next entry follows.
 fn inflate(inflater: &mut Decompress, data: &[u8], size: usize) -> Result<Vec<u8>> {
     inflater.reset(true);
-    let mut out = Vec::with_capacity(size);
+    let mut out = Vec::new();
+    // The size is from the file: if it is damaged, this can fail
+    out.try_reserve_exact(size)?;
     // Writes only into the spare capacity, so `out` is never reallocated
     let status = inflater
         .decompress_vec(data, &mut out, FlushDecompress::Finish)
@@ -575,7 +590,8 @@ fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
     let (result_size, len) = read_varint(&delta[pos..])?;
     pos += len;
 
-    let mut result = Vec::with_capacity(result_size as usize);
+    let mut result = Vec::new();
+    result.try_reserve_exact(result_size as usize)?;
 
     while pos < delta.len() {
         let cmd = delta[pos];
@@ -585,6 +601,12 @@ fn apply_delta(base: &[u8], delta: &[u8]) -> Result<Vec<u8>> {
             // Copy instruction
             let mut copy_offset = 0usize;
             let mut copy_size = 0usize;
+
+            // Each of the low 7 bits stands for one argument byte
+            let arg_count = (cmd & 0x7f).count_ones() as usize;
+            if pos + arg_count > delta.len() {
+                return Err(anyhow!("Delta ends inside a copy instruction"));
+            }
 
             if cmd & 0x01 != 0 {
                 copy_offset |= delta[pos] as usize;
@@ -677,6 +699,8 @@ fn read_varint(data: &[u8]) -> Result<(u64, usize)> {
 /// stores them, so hashes can be looked up by binary search.
 pub struct PackIndex {
     pub entries: Vec<PackIndexEntry>,
+    /// The checksum that the pack ends with
+    pub pack_checksum: ObjectHash,
 }
 
 impl PackIndex {
@@ -722,6 +746,9 @@ impl PackIndex {
 
         // Parse fanout table (256 entries, 4 bytes each)
         let fanout_end = 8 + 256 * 4;
+        if data.len() < fanout_end {
+            return Err(anyhow!("Index file too small"));
+        }
         let total_objects =
             u32::from_be_bytes(data[fanout_end - 4..fanout_end].try_into()?) as usize;
 
@@ -736,9 +763,15 @@ impl PackIndex {
         // Parse offset table
         let offset_start = crc_end;
         let offset_end = offset_start + total_objects * 4;
+        // The file ends with the checksum of the pack and its own checksum
+        if data.len() < offset_end + 2 * HASH_LEN {
+            return Err(anyhow!("Index file too small for {total_objects} objects"));
+        }
 
         // Large offset extension
         let large_offset_start = offset_end;
+        let large_offset_end = data.len() - 2 * HASH_LEN;
+        let pack_checksum = data[large_offset_end..large_offset_end + HASH_LEN].try_into()?;
 
         let mut entries = Vec::with_capacity(total_objects);
 
@@ -755,11 +788,11 @@ impl PackIndex {
 
             let offset = if offset_raw & 0x80000000 != 0 {
                 let large_idx = (offset_raw & 0x7fffffff) as usize;
-                u64::from_be_bytes(
-                    data[large_offset_start + large_idx * 8
-                        ..large_offset_start + (large_idx + 1) * 8]
-                        .try_into()?,
-                )
+                let start = large_offset_start + large_idx * 8;
+                let bytes = data[..large_offset_end]
+                    .get(start..start + 8)
+                    .ok_or_else(|| anyhow!("Index file too small for its 64-bit offsets"))?;
+                u64::from_be_bytes(bytes.try_into()?)
             } else {
                 offset_raw as u64
             };
@@ -771,7 +804,10 @@ impl PackIndex {
             });
         }
 
-        Ok(Self { entries })
+        Ok(Self {
+            entries,
+            pack_checksum,
+        })
     }
 }
 
@@ -783,6 +819,7 @@ mod hex {
 }
 
 #[cfg(feature = "bench")]
+#[mutants::skip]
 mod benches {
     use std::io::Write;
 
@@ -1027,6 +1064,9 @@ mod tests {
         [&base[suffix.len()..], suffix].concat()
     }
 
+    /// Dummy checksum of a pack. Not zeros, which a damaged pack may end with.
+    const PACK_CHECKSUM: [u8; HASH_LEN] = [0xcc; HASH_LEN];
+
     /// Writes a version 2 pack and its index in memory
     struct PackBuilder {
         data: Vec<u8>,
@@ -1119,17 +1159,18 @@ mod tests {
             self.push(hash, &bytes)
         }
 
-        /// Pack bytes (with a dummy trailer of `HASH_LEN` bytes) and a hash-sorted
+        /// Pack bytes (with `PACK_CHECKSUM` as the trailer) and a hash-sorted
         /// index
         fn finish(mut self) -> (Vec<u8>, PackIndex) {
             let count = self.entries.len() as u32;
             self.data[8..12].copy_from_slice(&count.to_be_bytes());
-            self.data.extend_from_slice(&[0u8; HASH_LEN]);
+            self.data.extend_from_slice(&PACK_CHECKSUM);
             self.entries.sort_by_key(|e| e.hash);
             (
                 self.data,
                 PackIndex {
                     entries: self.entries,
+                    pack_checksum: PACK_CHECKSUM,
                 },
             )
         }
@@ -1137,25 +1178,147 @@ mod tests {
         /// Write the pack and a version 2 `.idx` for it into `pack_dir`
         fn write(self, pack_dir: &Path) {
             let (data, index) = self.finish();
-            let mut idx = b"\xfftOc".to_vec();
-            idx.extend_from_slice(&2u32.to_be_bytes());
-            for byte in 0..=255u8 {
-                let count = index.entries.iter().filter(|e| e.hash[0] <= byte).count();
-                idx.extend_from_slice(&(count as u32).to_be_bytes());
-            }
-            for e in &index.entries {
-                idx.extend_from_slice(&e.hash);
-            }
-            for e in &index.entries {
-                idx.extend_from_slice(&e.crc32.to_be_bytes());
-            }
-            for e in &index.entries {
-                idx.extend_from_slice(&(e.offset as u32).to_be_bytes());
-            }
             std::fs::create_dir_all(pack_dir).unwrap();
             std::fs::write(pack_dir.join("pack-test.pack"), data).unwrap();
-            std::fs::write(pack_dir.join("pack-test.idx"), idx).unwrap();
+            std::fs::write(pack_dir.join("pack-test.idx"), idx_file(&index.entries)).unwrap();
         }
+    }
+
+    /// The bytes of a version 2 `.idx`, with zeros for its own checksum.
+    /// `entries` are in hash order. As in git, an offset of 2^31 or more goes
+    /// into the table of 64-bit offsets.
+    fn idx_file(entries: &[PackIndexEntry]) -> Vec<u8> {
+        let mut idx = b"\xfftOc".to_vec();
+        idx.extend_from_slice(&2u32.to_be_bytes());
+        for byte in 0..=255u8 {
+            let count = entries.iter().filter(|e| e.hash[0] <= byte).count();
+            idx.extend_from_slice(&(count as u32).to_be_bytes());
+        }
+        for e in entries {
+            idx.extend_from_slice(&e.hash);
+        }
+        for e in entries {
+            idx.extend_from_slice(&e.crc32.to_be_bytes());
+        }
+        let mut large = Vec::new();
+        for e in entries {
+            let raw = if e.offset < 1 << 31 {
+                e.offset as u32
+            } else {
+                large.push(e.offset);
+                (1 << 31) | (large.len() as u32 - 1)
+            };
+            idx.extend_from_slice(&raw.to_be_bytes());
+        }
+        for offset in large {
+            idx.extend_from_slice(&offset.to_be_bytes());
+        }
+        idx.extend_from_slice(&PACK_CHECKSUM);
+        idx.extend_from_slice(&[0; HASH_LEN]);
+        idx
+    }
+
+    /// `PackIndex::parse` of a file with these bytes
+    fn parse_idx(bytes: &[u8]) -> Result<PackIndex> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pack-test.idx");
+        std::fs::write(&path, bytes).unwrap();
+        PackIndex::parse(&path)
+    }
+
+    #[test]
+    fn verify_pack_header_accepts_only_versions_2_and_3_of_a_whole_header() {
+        let header =
+            |signature: &[u8], version: u32| [signature, &version.to_be_bytes(), &[0; 4]].concat();
+        assert!(verify_pack_header(&header(b"PACK", 2)).is_ok());
+        assert!(verify_pack_header(&header(b"PACK", 3)).is_ok());
+        assert!(verify_pack_header(&header(b"PACK", 4)).is_err());
+        assert!(verify_pack_header(&header(b"JUNK", 2)).is_err());
+        assert!(verify_pack_header(&header(b"PACK", 2)[..11]).is_err());
+    }
+
+    #[test]
+    fn pack_index_reads_64_bit_offsets() {
+        // Two entries of the table of 64-bit offsets, and one 31-bit offset
+        let offsets = [0x0001_0203_0405_0607, 12, 0x9000_0000];
+        let entries: Vec<PackIndexEntry> = (1u8..)
+            .zip(offsets)
+            .map(|(hash, offset)| PackIndexEntry {
+                hash: [hash; HASH_LEN],
+                offset,
+                crc32: 0,
+            })
+            .collect();
+
+        let index = parse_idx(&idx_file(&entries)).unwrap();
+
+        let got: Vec<u64> = index.entries.iter().map(|e| e.offset).collect();
+        assert_eq!(got, offsets);
+    }
+
+    #[test]
+    fn pack_index_rejects_another_signature_version_or_length() {
+        let good = idx_file(&[]);
+        assert!(parse_idx(&good).is_ok());
+        let error = |bytes: &[u8]| parse_idx(bytes).err().unwrap().to_string();
+
+        let mut version_3 = good.clone();
+        version_3[7] = 3;
+        assert!(error(&version_3).contains("Unsupported index format"));
+        // Version 1 has no signature
+        let mut no_signature = good.clone();
+        no_signature[0] = 0;
+        assert!(error(&no_signature).contains("Unsupported index format"));
+
+        assert!(error(&no_signature[..8]).contains("Unsupported index format"));
+        assert!(error(&good[..7]).contains("too small"));
+    }
+
+    #[test]
+    fn pack_index_rejects_a_truncated_file() {
+        // The second offset is in the table of 64-bit offsets, at the end
+        let entries = [12, 1 << 40].map(|offset| PackIndexEntry {
+            hash: [1; HASH_LEN],
+            offset,
+            crc32: 0,
+        });
+        let good = idx_file(&entries);
+        assert!(parse_idx(&good).is_ok());
+        let error = |bytes: &[u8]| parse_idx(bytes).err().unwrap().to_string();
+
+        let hashes = 8 + 256 * 4;
+        let crcs = hashes + 2 * HASH_LEN;
+        let offsets = crcs + 2 * 4;
+        let large_offsets = offsets + 2 * 4;
+        for len in [
+            8,
+            hashes - 1,
+            hashes,
+            crcs - 1,
+            offsets - 1,
+            large_offsets - 1,
+            large_offsets,
+            good.len() - 1,
+        ] {
+            let message = error(&good[..len]);
+            assert!(message.contains("too small"), "{len} bytes: {message}");
+        }
+
+        // Only the last byte of the checksums is missing
+        let empty = idx_file(&[]);
+        assert!(error(&empty[..empty.len() - 1]).contains("too small"));
+
+        // An object count that the file has no room for
+        let mut count = good.clone();
+        count[hashes - 4..hashes].copy_from_slice(&[0xff; 4]);
+        assert!(error(&count).contains("too small"));
+    }
+
+    #[test]
+    fn scan_pack_accepts_a_pack_with_no_entries() {
+        let (data, index) = PackBuilder::new().finish();
+        assert!(scan_pack(&data, &index).unwrap().0.is_empty());
+        assert!(scan_pack(&data[1..], &index).is_err());
     }
 
     #[test]
@@ -1526,6 +1689,14 @@ mod tests {
 
         let err = reader.read(depth).unwrap_err().to_string();
         assert!(err.contains("too deep"), "unexpected error: {err}");
+
+        // With no cache, each read builds its whole chain again
+        let mut reader = PackReader::new(&data, &index, &graph, &copies, pack_reads(&copies), 1);
+        for pos in 0..depth {
+            assert!(reader.read(pos).is_ok(), "depth {pos}");
+        }
+        let err = reader.read(depth).unwrap_err().to_string();
+        assert!(err.contains("too deep"), "unexpected error: {err}");
     }
 
     #[test]
@@ -1683,6 +1854,91 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_cut_short_at_any_length_is_an_error() {
+        // The last entry is a blob, which is never inflated, so only the
+        // checksum shows that its end is missing
+        let mut pack = PackBuilder::new();
+        pack.add([1; HASH_LEN], OBJ_TREE, b"");
+        pack.add([2; HASH_LEN], OBJ_BLOB, &sample(100, 1));
+        let dir = tempfile::tempdir().unwrap();
+        let pack_dir = dir.path().join("objects/pack");
+        pack.write(&pack_dir);
+        std::fs::write(dir.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let path = pack_dir.join("pack-test.pack");
+        let good = std::fs::read(&path).unwrap();
+        assert!(crate::parser::parse_objects(dir.path()).is_ok());
+
+        for len in 0..good.len() {
+            std::fs::write(&path, &good[..len]).unwrap();
+            assert!(
+                crate::parser::parse_objects(dir.path()).is_err(),
+                "{len} of {} bytes",
+                good.len()
+            );
+        }
+    }
+
+    #[test]
+    fn scan_pack_rejects_an_entry_that_runs_past_the_end_of_the_pack() {
+        // Two size bytes, then the base of the delta
+        let size = [0x80, 0x01];
+        let ofs = [
+            &[(OBJ_OFS_DELTA << 4) | size[0], size[1]][..],
+            &[0x81, 0x01],
+        ]
+        .concat();
+        let reference = [
+            &[(OBJ_REF_DELTA << 4) | size[0], size[1]][..],
+            &[1; HASH_LEN],
+        ]
+        .concat();
+        for entry in [ofs, reference] {
+            for len in 0..entry.len() {
+                let mut pack = PackBuilder::new();
+                pack.push([1; HASH_LEN], &entry[..len]);
+                let (data, index) = pack.finish();
+                let err = scan_pack(&data, &index).unwrap_err().to_string();
+                assert!(err.contains("past the end"), "{len} bytes: {err}");
+            }
+        }
+
+        // An offset past the end of the file
+        let mut pack = PackBuilder::new();
+        pack.add([1; HASH_LEN], OBJ_BLOB, b"blob");
+        let (data, mut index) = pack.finish();
+        index.entries[0].offset = data.len() as u64 + 1;
+        let err = scan_pack(&data, &index).unwrap_err().to_string();
+        assert!(err.contains("past the end"), "{err}");
+    }
+
+    #[test]
+    fn scan_pack_rejects_an_ofs_delta_with_a_base_before_the_pack() {
+        let mut pack = PackBuilder::new();
+        let mut entry = obj_header(OBJ_OFS_DELTA, 1);
+        entry.extend(ofs_encode(1000));
+        pack.push([1; HASH_LEN], &entry);
+        let (data, index) = pack.finish();
+
+        let err = scan_pack(&data, &index).unwrap_err();
+
+        assert!(
+            matches!(
+                err.downcast_ref::<ParseError>(),
+                Some(ParseError::DeltaBaseNotFound(12))
+            ),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn a_size_too_large_for_memory_is_an_error() {
+        assert!(inflate(&mut Decompress::new(true), &zlib(b"x"), usize::MAX).is_err());
+        let mut delta = varint(1);
+        delta.extend(varint(u64::MAX));
+        assert!(apply_delta(b"x", &delta).is_err());
+    }
+
+    #[test]
     fn delta_graph_gives_the_position_of_each_base() {
         let mut pack = PackBuilder::new();
         let o_blob = pack.add([1; HASH_LEN], OBJ_BLOB, b"base blob");
@@ -1835,6 +2091,52 @@ mod tests {
         let body = sample(100, 10);
         let data = zlib(&body);
         assert!(inflate(&mut Decompress::new(true), &data[..data.len() - 4], 100).is_err());
+    }
+
+    /// `apply_delta` with one copy instruction. The bytes after the two
+    /// sizes are written out, so the test does not depend on an encoder.
+    fn copy(base: &[u8], result_size: usize, instruction: &[u8]) -> Vec<u8> {
+        let mut delta = varint(base.len() as u64);
+        delta.extend(varint(result_size as u64));
+        delta.extend_from_slice(instruction);
+        apply_delta(base, &delta).unwrap()
+    }
+
+    #[test]
+    fn a_delta_copy_reads_all_four_offset_bytes() {
+        let mut base = vec![0; 0x0403_0201 + 4];
+        base[0x0403_0201..].copy_from_slice(b"here");
+        assert_eq!(copy(&base, 4, &[0x9f, 1, 2, 3, 4, 4]), b"here");
+    }
+
+    #[test]
+    fn a_delta_copy_reads_all_three_size_bytes() {
+        let base = sample(0x03_0201 + 10, 1);
+        assert_eq!(
+            copy(&base, 0x03_0201, &[0xf1, 5, 1, 2, 3]),
+            base[5..5 + 0x03_0201]
+        );
+    }
+
+    #[test]
+    fn a_delta_copy_without_some_bytes_takes_them_as_zero() {
+        let base = sample(0x1_0000 + 10, 2);
+        // Only the second offset byte and the second size byte
+        assert_eq!(copy(&base, 0x200, &[0xa2, 1, 2]), base[0x100..0x300]);
+        // No size byte: 64 KiB
+        assert_eq!(copy(&base, 0x1_0000, &[0x81, 7]), base[7..7 + 0x1_0000]);
+    }
+
+    #[test]
+    fn a_delta_that_ends_inside_a_copy_instruction_is_an_error() {
+        // Each of the seven argument bytes is announced; the last is missing
+        for bits in 1..=7 {
+            let instruction = 0x80 | ((1u8 << bits) - 1);
+            let mut delta = vec![0x01, 0x01, instruction];
+            delta.extend(vec![0; bits - 1]);
+            let message = apply_delta(b"x", &delta).unwrap_err().to_string();
+            assert!(message.contains("ends inside"), "{bits} bytes: {message}");
+        }
     }
 
     #[test]
