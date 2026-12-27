@@ -89,6 +89,28 @@ pub fn check_object_format(git_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Return an error if the repository uses the objects of another object
+/// store, as `git clone --shared` makes it. The parser reads only its own
+/// store, so it would miss objects and give wrong results.
+pub(crate) fn check_alternates(common_dir: &Path) -> Result<()> {
+    let data = match std::fs::read(common_dir.join("objects/info/alternates")) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).context("Failed to read objects/info/alternates"),
+    };
+    // Git ignores empty lines and comments
+    match data
+        .split(|&b| b == b'\n')
+        .find(|line| !line.trim_ascii().is_empty() && line[0] != b'#')
+    {
+        Some(store) => {
+            let store = String::from_utf8_lossy(store.trim_ascii()).into_owned();
+            Err(ParseError::UnsupportedAlternates(store).into())
+        }
+        None => Ok(()),
+    }
+}
+
 /// True if `config` sets `extensions.objectFormat` to `sha256`. Section and
 /// key names in git config are not case-sensitive; the value is.
 fn uses_sha256(config: &str) -> bool {
@@ -162,6 +184,28 @@ mod tests {
         // A read of a directory fails, also for root
         std::fs::create_dir(dir.path().join("config")).unwrap();
         assert!(check_object_format(dir.path()).is_err());
+    }
+
+    #[test]
+    fn alternates_with_a_store_are_an_error_but_comments_and_empty_lines_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let info = dir.path().join("objects/info");
+        std::fs::create_dir_all(&info).unwrap();
+        assert!(check_alternates(dir.path()).is_ok(), "no file");
+
+        let file = info.join("alternates");
+        std::fs::write(&file, "").unwrap();
+        assert!(check_alternates(dir.path()).is_ok());
+        std::fs::write(&file, "# /a/comment\n\n").unwrap();
+        assert!(check_alternates(dir.path()).is_ok());
+        std::fs::write(&file, "# a comment\n\n../other/objects\n").unwrap();
+        let err = check_alternates(dir.path()).unwrap_err().to_string();
+        assert!(err.ends_with("has ../other/objects)"), "{err}");
+
+        // A read of a directory fails, also for root
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(check_alternates(dir.path()).is_err());
     }
 
     #[test]

@@ -21,7 +21,7 @@ The plans for the remaining work are in [docs/plans](docs/plans):
 ### Limits
 
 - The program does not support repositories that use SHA-256 hashes. It stops with an error.
-- The program does not read the objects of other repositories that `objects/info/alternates` refers to, for example after `git clone --shared`. It does not show an error, and the result does not include these objects.
+- The program does not support repositories that use the objects of another repository (`objects/info/alternates`), for example after `git clone --shared` or `git clone --reference`. It stops with an error.
 - The program does not read the refs that belong to only one linked work tree, for example the refs of a `git bisect` there.
 - If a pack file or its index is truncated, or does not agree with the other, the program stops with an error. It does not calculate the checksum of a pack again, thus it does not find all damage. To find all damage, use `git fsck`.
 
@@ -136,6 +136,8 @@ You can give `--repo` one of these types of repository:
 - A work tree that contains a `.git` directory.
 - A bare repository.
 - A linked work tree, where `.git` is a file that refers to the Git directory. The program parses the full repository, thus the result is the same as for the main work tree.
+
+For the types of repository that the program does not support, refer to "Limits".
 
 If you do not use `--repo`, the program parses the repository in the current directory. The program does not look for `.git` in the parent directories.
 

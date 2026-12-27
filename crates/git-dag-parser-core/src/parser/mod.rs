@@ -86,6 +86,7 @@ pub fn parse_objects(git_dir: &Path) -> Result<ParseResult> {
 pub fn parse_objects_with(git_dir: &Path, options: &ParseOptions) -> Result<ParseResult> {
     let git_dir = &repo::common_dir(git_dir)?;
     repo::check_object_format(git_dir)?;
+    repo::check_alternates(git_dir)?;
     let mut scanned = scan::scan_repository(git_dir)?;
     let pass1 = scanned.elapsed;
     let bodies::Bodies {

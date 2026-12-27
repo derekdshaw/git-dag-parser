@@ -9,6 +9,9 @@ pub enum ParseError {
     #[error("SHA-256 repositories are not supported (extensions.objectFormat = sha256)")]
     UnsupportedObjectFormat,
 
+    #[error("Repositories that use the objects of another repository are not supported (objects/info/alternates has {0})")]
+    UnsupportedAlternates(String),
+
     #[error("Invalid pack file header: expected 'PACK', got {0:?}")]
     InvalidPackHeader([u8; 4]),
 
