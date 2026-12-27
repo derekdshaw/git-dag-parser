@@ -83,6 +83,28 @@ fn liveness_matches_git_rev_list() {
 }
 
 #[test]
+fn a_linked_worktree_keeps_its_head_reflog_and_index() {
+    let repo = Repo::with_history();
+    let wt = repo.work.parent().unwrap().join("wt");
+    let wt = wt.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", "--detach", wt]);
+    let git = |args: &[&str]| repo.git(&[&["-C", wt], args].concat());
+    git(&["commit", "-q", "--allow-empty", "-m", "to reset"]);
+    let reset = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+    git(&["reset", "-q", "--hard", "HEAD~1"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "kept"]);
+    let head = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
+    std::fs::write(repo.work.parent().unwrap().join("wt/staged.txt"), "staged").unwrap();
+    git(&["add", "staged.txt"]);
+    let staged = String::from_utf8(git(&["rev-parse", ":staged.txt"])).unwrap();
+
+    let got = assert_matches_git(&repo);
+    assert_eq!(got[head.trim()], Liveness::Ref);
+    assert_eq!(got[reset.trim()], Liveness::ReflogOnly);
+    assert_eq!(got[staged.trim()], Liveness::IndexOnly);
+}
+
+#[test]
 fn amend_reset_stash_drop_hash_object_and_add_give_each_state() {
     let (repo, named) = Repo::with_reachability();
     let indexed = rev_list(&repo, &["--indexed-objects"]);

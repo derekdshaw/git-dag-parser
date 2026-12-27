@@ -57,8 +57,8 @@ The library, in `crates/git-dag-parser-core`:
 | `src/parser/delta_cache.rs` | The delta cache, the request times of the bases, and the simulation of the cache in pass 1. |
 | `src/parser/loose.rs` | Loose object headers and bodies. |
 | `src/parser/content.rs` | The parsers for commit, tree, and tag bodies, and `CommitRaw`. |
-| `src/parser/refs.rs` | The refs from `packed-refs`, from loose ref files, and from a detached `HEAD`. |
-| `src/parser/reflogs.rs` | The reflog entries of `logs/HEAD` and of the files under `logs/refs/`. |
+| `src/parser/refs.rs` | The refs from `packed-refs`, from loose ref files, and from a detached `HEAD`, also of each linked work tree. |
+| `src/parser/reflogs.rs` | The reflog entries of `logs/HEAD`, also of each linked work tree, and of the files under `logs/refs/`. |
 | `src/parser/index.rs` | The objects that the index file keeps, from index versions 2, 3, and 4, the `TREE` and `REUC` extensions, and a split index. |
 | `src/models/objects.rs` | `Commit`, `Tree`, `Blob`, `Tag`, `Ref`, `ReflogEntry`, `Pack`, `ObjectCopy`, and `ObjectId`. |
 | `src/models/container.rs` | `ObjectContainer`, `HashIndex`, `FileKind`, `TreeEntries`, and `TreeEntriesBuilder`. |
@@ -224,11 +224,13 @@ After pass 2, `parse_objects` does these steps:
 2. For each annotated tag, it finds the `ObjectId` of the target.
 3. It reads the refs. Then it finds the `ObjectId` of the target of each ref.
 4. It reads the reflogs. Then it finds the `ObjectId` of the old hash and of the new hash of each reflog entry.
-5. It reads the index file. Then it finds the `ObjectId` of each hash that the index file keeps. It sorts these ids and removes the duplicates.
+5. It reads the index file, and the index file of each linked work tree. Then it finds the `ObjectId` of each hash that these files keep. It sorts these ids and removes the duplicates.
+
+A linked work tree (`git worktree add`) has its own `HEAD`, `logs/HEAD`, and `index` in `worktrees/<name>/` of the main Git directory. `git gc` keeps the objects of all work trees, thus the parser reads these files for each one. The `HEAD` and its reflog get the name `worktrees/<name>/HEAD`, as in Git. If the parser gets the Git directory of a linked work tree, it uses the `commondir` file there to find the main Git directory. Thus the result is the same from each work tree. The parser does not read `worktrees/*/refs/`, for example the refs of a `git bisect` in a linked work tree.
 
 `read_refs` reads `packed-refs`, the loose ref files in `refs/`, and a detached `HEAD`. A loose ref replaces a packed ref with the same name, because Git writes a loose file when it updates a ref. The parser does not keep symbolic refs, because it reads the ref that a symbolic ref refers to.
 
-`read_reflogs` reads `logs/HEAD` and all files under `logs/refs/`, also `logs/refs/stash`, which keeps the older stash entries. It does not read files that end in `.lock`. The logs are in ref name sequence, and the entries of one log are in file sequence (the oldest first). An all-zero hash means that the ref was made or deleted: the entry has no object for it. A line that is not valid is not used, as in Git, and the log shows a warning. The parser does not read the reflogs of linked work trees (`worktrees/*/logs`).
+`read_reflogs` reads `logs/HEAD` and all files under `logs/refs/`, also `logs/refs/stash`, which keeps the older stash entries. It does not read files that end in `.lock`. The logs are in ref name sequence, and the entries of one log are in file sequence (the oldest first). An all-zero hash means that the ref was made or deleted: the entry has no object for it. A line that is not valid is not used, as in Git, and the log shows a warning.
 
 `read_index` reads `index`. If there is no index file, as in a bare repository, it gives no hashes. It gives the hashes that `git rev-list --indexed-objects` uses:
 
@@ -236,7 +238,7 @@ After pass 2, `parse_objects` does these steps:
 - The tree hash of each valid node of the cache-tree (`TREE` extension). A node that is not valid has the entry count -1 and no hash.
 - The blob hashes of resolve-undo (`REUC` extension). Git keeps the stages of a resolved conflict there, and `git gc` keeps these blobs.
 
-The parser reads index versions 2, 3, and 4. In version 3 and 4, an entry with the extended flag has 2 more bytes of flags. Version 4 compresses the name of each entry against the name of the entry before it. The parser does not make the names, because it uses only the hashes. A split index (`link` extension) keeps most entries in `sharedindex.<hash>`. The `link` extension has two bitmaps in EWAH format: the shared entries that the index deletes, and the shared entries that the first entries of the index replace. The parser uses the shared entries that the index does not delete or replace, and all entries of the index. On an index of 155,000 entries, `read_index` uses approximately 10 ms, with or without a split index. Most of this time is for the read of the file. The parser does not read the index files of linked work trees (`worktrees/*/index`). Hashes that are not in the object store get no `ObjectId`.
+The parser reads index versions 2, 3, and 4. In version 3 and 4, an entry with the extended flag has 2 more bytes of flags. Version 4 compresses the name of each entry against the name of the entry before it. The parser does not make the names, because it uses only the hashes. A split index (`link` extension) keeps most entries in `sharedindex.<hash>`. The `link` extension has two bitmaps in EWAH format: the shared entries that the index deletes, and the shared entries that the first entries of the index replace. The parser uses the shared entries that the index does not delete or replace, and all entries of the index. On an index of 155,000 entries, `read_index` uses approximately 10 ms, with or without a split index. Most of this time is for the read of the file. Hashes that are not in the object store get no `ObjectId`.
 
 ### Result
 

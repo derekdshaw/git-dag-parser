@@ -89,6 +89,10 @@ impl Check {
     }
 }
 
+/// The empty tree. Git has it built in, and then gives it a disk size of 0,
+/// also when the object store has a copy.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /// Object types and sizes. `size_disk` must match for objects stored once;
 /// for an object stored in several packs, git and the parser may measure
 /// different copies, so those are only counted.
@@ -126,7 +130,7 @@ fn check_objects(git_dir: &Path, c: &ObjectContainer, out: &mut Vec<String>) {
                 "{hash}: git {kind} {size}, parsed {} {}",
                 o.kind, o.size
             ));
-        } else if o.size_disk != size_disk {
+        } else if o.size_disk != size_disk && !(hash == EMPTY_TREE && size_disk == 0) {
             if copies.get(hash).copied().unwrap_or(0) > 1 {
                 duplicate_disk_differs += 1;
             } else {

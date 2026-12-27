@@ -40,6 +40,39 @@ pub fn find_git_dir(repo_path: &Path) -> Result<PathBuf> {
     Err(ParseError::NotAGitRepo(repo_path.display().to_string()).into())
 }
 
+/// The directory with the objects, refs and config of the repository. For
+/// the Git directory of a linked worktree, `commondir` gives its path;
+/// otherwise it is `git_dir` itself.
+pub(crate) fn common_dir(git_dir: &Path) -> Result<PathBuf> {
+    let file = git_dir.join("commondir");
+    if !file.is_file() {
+        return Ok(git_dir.to_path_buf());
+    }
+    let path = std::fs::read_to_string(&file).context("Failed to read commondir")?;
+    let common = git_dir.join(path.trim());
+    // Without this check, the parse would find no objects and give no error
+    if !common.join("objects").is_dir() {
+        return Err(ParseError::NotAGitRepo(common.display().to_string()).into());
+    }
+    Ok(common)
+}
+
+/// Name and directory of each linked worktree. The name is as in Git's name
+/// for the `HEAD` of another worktree, `worktrees/<name>/HEAD`.
+pub(crate) fn linked_worktrees(common_dir: &Path) -> Result<Vec<(Vec<u8>, PathBuf)>> {
+    let dir = common_dir.join("worktrees");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    std::fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            let name = [b"worktrees/", entry.file_name().as_encoded_bytes()].concat();
+            Ok((name, entry.path()))
+        })
+        .collect()
+}
+
 /// Return an error if the repository uses SHA-256 object hashes. The parser
 /// reads only SHA-1 hashes of `HASH_LEN` bytes, so it would read a SHA-256
 /// store wrong.
@@ -129,6 +162,23 @@ mod tests {
         // A read of a directory fails, also for root
         std::fs::create_dir(dir.path().join("config")).unwrap();
         assert!(check_object_format(dir.path()).is_err());
+    }
+
+    #[test]
+    fn common_dir_follows_commondir_to_a_directory_with_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let worktree = main.join("worktrees/wt");
+        std::fs::create_dir_all(&worktree).unwrap();
+        assert_eq!(common_dir(&worktree).unwrap(), worktree);
+
+        std::fs::write(worktree.join("commondir"), "../..\n").unwrap();
+        assert!(common_dir(&worktree).is_err(), "no objects directory");
+        std::fs::create_dir(main.join("objects")).unwrap();
+        assert_eq!(common_dir(&worktree).unwrap(), worktree.join("../.."));
+
+        std::fs::write(worktree.join("commondir"), main.to_str().unwrap()).unwrap();
+        assert_eq!(common_dir(&worktree).unwrap(), main);
     }
 
     #[test]

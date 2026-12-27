@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 
 use super::content::hex_to_hash;
 use crate::models::container::{ObjectHash, HEX_HASH_LEN};
+use crate::repo::linked_worktrees;
 
 /// Every direct ref as (name, target hash), sorted by name
 pub fn read_refs(git_dir: &Path) -> Result<Vec<(Vec<u8>, ObjectHash)>> {
@@ -27,6 +28,18 @@ pub fn read_refs(git_dir: &Path) -> Result<Vec<(Vec<u8>, ObjectHash)>> {
     let head = fs::read(git_dir.join("HEAD")).context("Failed to read HEAD")?;
     if let Some(hash) = parse_loose_ref(&head)? {
         refs.insert(b"HEAD".to_vec(), hash);
+    }
+    for (name, dir) in linked_worktrees(git_dir)? {
+        let path = dir.join("HEAD");
+        if !path.is_file() {
+            continue;
+        }
+        let head = fs::read(&path)?;
+        let hash = parse_loose_ref(&head)
+            .with_context(|| format!("Invalid ref file {}", path.display()))?;
+        if let Some(hash) = hash {
+            refs.insert([&name[..], b"/HEAD"].concat(), hash);
+        }
     }
 
     Ok(refs.into_iter().collect())
@@ -157,6 +170,27 @@ mod tests {
                 (b"refs/tags/v1".to_vec(), hash(B)),
             ]
         );
+    }
+
+    #[test]
+    fn read_refs_skips_a_worktree_with_no_head_or_a_symbolic_one() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        for (name, head) in [
+            ("branch", Some("ref: refs/heads/x\n".to_string())),
+            ("detached", Some(format!("{A}\n"))),
+            ("empty", None),
+        ] {
+            let worktree = dir.path().join("worktrees").join(name);
+            fs::create_dir_all(&worktree).unwrap();
+            if let Some(head) = head {
+                fs::write(worktree.join("HEAD"), head).unwrap();
+            }
+        }
+
+        let refs = read_refs(dir.path()).unwrap();
+
+        assert_eq!(refs, vec![(b"worktrees/detached/HEAD".to_vec(), hash(A))]);
     }
 
     #[test]
