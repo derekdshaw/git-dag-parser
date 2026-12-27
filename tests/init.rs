@@ -60,3 +60,23 @@ fn init_prints_the_analysis_only_with_report() {
         "{report}"
     );
 }
+
+/// `init` with `--report` finds `total` objects, and divides by no zero total
+fn assert_total(repo: &Repo, total: usize) {
+    let out = init(repo, &["--report"]);
+    let want = format!("Total:   {total}");
+    assert!(has_line(&out, |l| l == want), "{want}\n{out}");
+    assert!(!out.contains("NaN") && !out.contains("inf"), "{out}");
+}
+
+#[test]
+fn init_accepts_a_repository_with_no_objects() {
+    assert_total(&Repo::new(), 0);
+}
+
+#[test]
+fn init_accepts_a_repository_with_one_blob_and_no_commit() {
+    let repo = Repo::new();
+    repo.git_with_input(&["hash-object", "-w", "--stdin"], b"a blob\n");
+    assert_total(&repo, 1);
+}
