@@ -16,6 +16,7 @@ use anyhow::Result;
 
 use crate::models::container::{HashIndex, TreeEntries};
 use crate::models::{NameStore, ObjectContainer, Ref};
+use crate::repo;
 use content::CommitRaw;
 
 pub use delta_cache::DeltaCacheStats;
@@ -78,8 +79,13 @@ pub fn parse_objects(git_dir: &Path) -> Result<ParseResult> {
 /// 2. Bodies of commits, trees and tags from their primary copies. Tree
 ///    entry children are resolved to indices as the bodies are read, since
 ///    pass 1 indexed every object.
+///
+/// `git_dir` can be the Git directory of a linked worktree. The result is
+/// the same for each worktree: it has the `HEAD`, reflog and index of all of
+/// them, because `git gc` keeps the objects of all of them.
 pub fn parse_objects_with(git_dir: &Path, options: &ParseOptions) -> Result<ParseResult> {
-    crate::repo::check_object_format(git_dir)?;
+    let git_dir = &repo::common_dir(git_dir)?;
+    repo::check_object_format(git_dir)?;
     let mut scanned = scan::scan_repository(git_dir)?;
     let pass1 = scanned.elapsed;
     let bodies::Bodies {
@@ -105,7 +111,11 @@ pub fn parse_objects_with(git_dir: &Path, options: &ParseOptions) -> Result<Pars
     }
     container.reflog_entries = reflogs::read_reflogs(git_dir)?;
     reflogs::resolve(&mut container.reflog_entries, &hash_index);
-    let mut index_roots: Vec<_> = index::read_index(git_dir)?
+    let mut index_hashes = index::read_index(git_dir)?;
+    for (_, dir) in repo::linked_worktrees(git_dir)? {
+        index_hashes.extend(index::read_index(&dir)?);
+    }
+    let mut index_roots: Vec<_> = index_hashes
         .iter()
         .filter_map(|hash| hash_index.get(hash))
         .collect();

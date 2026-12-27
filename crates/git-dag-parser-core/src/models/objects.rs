@@ -213,7 +213,7 @@ pub enum RefKind {
     Tag,
     /// `refs/stash`
     Stash,
-    /// A detached `HEAD`
+    /// A detached `HEAD`, also of a linked worktree (`worktrees/*/HEAD`)
     Head,
     /// Anything else, such as `refs/notes/*`
     Other,
@@ -229,7 +229,7 @@ impl RefKind {
             Self::Tag
         } else if name == b"refs/stash" {
             Self::Stash
-        } else if name == b"HEAD" {
+        } else if name == b"HEAD" || (name.starts_with(b"worktrees/") && name.ends_with(b"/HEAD")) {
             Self::Head
         } else {
             Self::Other
@@ -428,6 +428,9 @@ mod tests {
         assert_eq!(RefKind::from_name(b"refs/tags/v1"), RefKind::Tag);
         assert_eq!(RefKind::from_name(b"refs/stash"), RefKind::Stash);
         assert_eq!(RefKind::from_name(b"HEAD"), RefKind::Head);
+        assert_eq!(RefKind::from_name(b"worktrees/wt/HEAD"), RefKind::Head);
+        assert_eq!(RefKind::from_name(b"worktrees/wt/x"), RefKind::Other);
+        assert_eq!(RefKind::from_name(b"refs/x/HEAD"), RefKind::Other);
         assert_eq!(RefKind::from_name(b"refs/notes/commits"), RefKind::Other);
     }
 

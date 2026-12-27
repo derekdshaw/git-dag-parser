@@ -6,7 +6,7 @@ This plan has seven small fixes. Each fix is independent of the others. Each fix
 
 | Fix                            | Problem                                                                                   | When to do it                                              |
 | ------------------------------ | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| A. Linked worktrees            | The tool finds no objects in a linked worktree.                                           | At any time.                                               |
+| A. Linked worktrees            | Resolved. The parser reads the main Git directory and the roots of all worktrees.         | Done.                                                      |
 | B. Alternates                  | The tool does not read objects from other object stores. Edges to those objects are lost. | After step 4.                                              |
 | C. SHA-256 repositories        | Resolved. `parse_objects` stops with an error on a SHA-256 repository.                    | Done.                                                      |
 | D. Empty repository            | Resolved by step 4.1 part 2. An empty repository no longer causes a panic. No test checks it. | At any time: only add the tests. |

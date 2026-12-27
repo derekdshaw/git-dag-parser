@@ -10,6 +10,7 @@ use tracing::warn;
 use super::content::hex_to_hash;
 use crate::models::container::{HashIndex, ObjectHash, HEX_HASH_LEN};
 use crate::models::ReflogEntry;
+use crate::repo::linked_worktrees;
 
 /// Every reflog entry, with no targets resolved: the logs sorted by ref
 /// name, the entries of each log in file order (oldest first). A line that
@@ -22,6 +23,12 @@ pub fn read_reflogs(git_dir: &Path) -> Result<Vec<ReflogEntry>> {
         files.push((b"HEAD".to_vec(), head));
     }
     log_files(&logs.join("refs"), b"refs", &mut files)?;
+    for (name, dir) in linked_worktrees(git_dir)? {
+        let head = dir.join("logs/HEAD");
+        if head.is_file() {
+            files.push(([&name[..], b"/HEAD"].concat(), head));
+        }
+    }
     files.sort();
 
     let mut entries = Vec::new();
