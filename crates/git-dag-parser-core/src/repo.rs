@@ -121,4 +121,22 @@ mod tests {
         ));
         assert!(!uses_sha256("[extensions]\n\t# objectformat = sha256\n"));
     }
+
+    #[test]
+    fn a_config_that_cannot_be_read_is_an_error_but_a_missing_one_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_object_format(dir.path()).is_ok());
+        // A read of a directory fails, also for root
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        assert!(check_object_format(dir.path()).is_err());
+    }
+
+    #[test]
+    fn a_bare_repository_has_both_objects_and_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("objects")).unwrap();
+        assert!(find_git_dir(dir.path()).is_err());
+        std::fs::create_dir(dir.path().join("refs")).unwrap();
+        assert_eq!(find_git_dir(dir.path()).unwrap(), dir.path());
+    }
 }

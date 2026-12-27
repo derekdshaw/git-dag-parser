@@ -41,6 +41,29 @@ fn commit_trees_parents_and_times_match_git() {
 }
 
 #[test]
+fn a_commit_with_a_parent_that_is_not_in_the_store_is_a_boundary() {
+    let repo = Repo::new();
+    repo.write("a.txt", "1");
+    repo.commit("complete");
+    let tree = String::from_utf8(repo.git(&["rev-parse", "HEAD^{tree}"])).unwrap();
+    let commit = format!(
+        "tree {}\nparent {}\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\n\nm\n",
+        tree.trim(),
+        "1".repeat(40)
+    );
+    let args = ["hash-object", "-t", "commit", "-w", "--stdin"];
+    let hash = String::from_utf8(repo.git_with_input(&args, commit.as_bytes())).unwrap();
+
+    let container = parse_objects(&repo.git_dir()).unwrap().container;
+
+    assert_eq!(container.commits.len(), 2);
+    for c in &container.commits {
+        assert!(c.parents.is_empty());
+        assert_eq!(c.boundary, hex(&c.hash) == hash.trim());
+    }
+}
+
+#[test]
 fn annotated_tag_names_and_targets_match_git() {
     let repo = Repo::with_refs_and_merges();
     let expected = repo.git_tags();

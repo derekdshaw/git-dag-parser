@@ -169,6 +169,7 @@ pub fn hex_to_hash(hex: &[u8]) -> Result<ObjectHash> {
 }
 
 #[cfg(feature = "bench")]
+#[mutants::skip]
 pub(crate) mod benches {
     use divan::counter::BytesCount;
     use divan::{black_box, Bencher};

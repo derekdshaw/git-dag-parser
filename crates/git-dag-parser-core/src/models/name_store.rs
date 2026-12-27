@@ -128,6 +128,7 @@ impl NameMap {
 }
 
 #[cfg(feature = "bench")]
+#[mutants::skip]
 mod benches {
     use divan::counter::ItemsCount;
     use divan::{black_box, Bencher};

@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use test_fixtures::Repo;
+use test_fixtures::{count_by_kind, Repo};
 
 /// The stdout of `init` on `repo` with the extra arguments
 fn init(repo: &Repo, extra: &[&str]) -> String {
@@ -24,6 +24,20 @@ fn init(repo: &Repo, extra: &[&str]) -> String {
 
 fn has_line(out: &str, f: impl Fn(&str) -> bool) -> bool {
     out.lines().any(f)
+}
+
+#[test]
+fn init_counts_the_trees_and_blobs_that_a_commit_introduced() {
+    // Commits have all objects but one blob
+    let repo = Repo::with_cruft_pack();
+    let counts = count_by_kind(&repo.git_objects());
+    let (trees, blobs) = (counts["tree"], counts["blob"]);
+    let want = format!(
+        "Introduced by a commit: {trees} of {trees} trees, {} of {blobs} blobs",
+        blobs - 1
+    );
+    let out = init(&repo, &[]);
+    assert!(has_line(&out, |l| l == want), "{want}\n{out}");
 }
 
 #[test]

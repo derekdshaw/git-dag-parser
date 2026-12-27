@@ -441,6 +441,16 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_keeps_the_state_of_its_ref_when_a_reflog_also_has_it() {
+        let tag = ObjectId::Tag(0);
+        let (mut c, entries) = graph(&[(&[], 0)], &[vec![]], 0, &[ObjectId::Commit(0)]);
+        c.refs = vec![reference(tag)];
+        c.reflog_entries = vec![reflog(None, Some(tag))];
+        let r = Reachability::from_parts(&c, &entries, &[0]);
+        assert_eq!((r.tag[0], r.commit[0]), (Ref, Ref));
+    }
+
+    #[test]
     fn a_root_that_is_not_in_the_store_is_ignored_and_no_roots_give_unreachable() {
         let (mut c, entries) = graph(&[(&[], 0)], &[vec![E::B(0)]], 1, &[]);
         c.refs = vec![Ref::new(b"refs/heads/gone".to_vec(), [9; HASH_LEN])];

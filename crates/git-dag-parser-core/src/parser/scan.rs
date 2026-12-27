@@ -495,6 +495,7 @@ fn list_loose_objects(objects_dir: &Path) -> Result<Vec<(ObjectHash, PathBuf)>> 
 }
 
 #[cfg(feature = "bench")]
+#[mutants::skip]
 mod benches {
     use divan::counter::ItemsCount;
     use divan::Bencher;
@@ -621,6 +622,34 @@ mod tests {
         assert!(discover_packs(&dir.path().join("missing"))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn a_time_before_1970_is_negative() {
+        let file = tempfile::tempfile().unwrap();
+        file.set_modified(UNIX_EPOCH - Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(mtime_seconds(&file.metadata().unwrap()).unwrap(), -5);
+    }
+
+    #[test]
+    fn list_loose_objects_skips_all_that_is_not_a_loose_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let name = "1".repeat(LOOSE_NAME_LEN);
+        for prefix in ["ab", "abc", "zz"] {
+            fs::create_dir(d.join(prefix)).unwrap();
+            fs::write(d.join(prefix).join(&name), b"").unwrap();
+        }
+        fs::write(d.join("cd"), b"").unwrap();
+        fs::create_dir(d.join("ab").join("2".repeat(LOOSE_NAME_LEN))).unwrap();
+        fs::write(d.join("ab").join(&name[1..]), b"").unwrap();
+        fs::write(d.join("ab").join("z".repeat(LOOSE_NAME_LEN)), b"").unwrap();
+
+        let found = list_loose_objects(d).unwrap();
+
+        let hash = hex_to_hash(format!("ab{name}").as_bytes()).unwrap();
+        assert_eq!(found, vec![(hash, d.join("ab").join(&name))]);
     }
 
     fn pack(index: usize, name: &str, mtime: i64) -> Pack {
