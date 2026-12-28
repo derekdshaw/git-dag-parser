@@ -589,3 +589,14 @@ fn a_sha256_repository_gives_an_error() {
         .expect("parse must fail");
     assert!(err.to_string().contains("SHA-256"), "wrong error: {err}");
 }
+
+#[test]
+fn a_repository_that_uses_the_objects_of_another_gives_an_error() {
+    let repo = Repo::with_history();
+    let shared = repo.work.parent().unwrap().join("shared");
+    repo.git(&["clone", "-q", "--shared", ".", shared.to_str().unwrap()]);
+    let err = parse_objects(&shared.join(".git"))
+        .err()
+        .expect("parse must fail");
+    assert!(err.to_string().contains("alternates"), "wrong error: {err}");
+}

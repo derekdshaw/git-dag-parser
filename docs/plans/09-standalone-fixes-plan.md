@@ -7,7 +7,7 @@ This plan has seven small fixes. Each fix is independent of the others. Each fix
 | Fix                            | Problem                                                                                   | When to do it                                              |
 | ------------------------------ | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | A. Linked worktrees            | Resolved. The parser reads the main Git directory and the roots of all worktrees.         | Done.                                                      |
-| B. Alternates                  | The tool does not read objects from other object stores. Edges to those objects are lost. | After step 4.                                              |
+| B. Alternates                  | The parse stops with an error if `objects/info/alternates` lists a store.                 | Full support: only if a user needs it.                     |
 | C. SHA-256 repositories        | Resolved. `parse_objects` stops with an error on a SHA-256 repository.                    | Done.                                                      |
 | D. Empty repository            | Resolved by step 4.1 part 2. Two tests in `tests/init.rs` check it.                       | Done.                                                      |
 | E. Documentation               | Mostly resolved. The `updated-docs` branch rewrites `ARCHITECTURE.md` and adds `README.md`. | After step 5: add "introduced by" and the rank.            |
@@ -84,6 +84,13 @@ A repository can use objects from other object stores. The file `objects/info/al
 At this time, the parser does not read this file. A tree entry that points to an object in an alternate store gets `TreeEntries::NO_CHILD` as its child. The tool loses the edge, and the object is not in the graph.
 
 The objects in an alternate store do not use disk space in this repository. Reports must not count them in the size of this repository, and `git gc` in this repository does not remove them.
+
+### Decision for this fix
+
+On 2026-12-27: stop with a clear error, as in fix C (`check_alternates` in `crates/git-dag-parser-core/src/repo.rs`). The rest of this section is the plan for full support. Do it only if a user needs it. It also needs:
+
+- Objects that only an alternate store has must not count as `Unreachable`. The refs of the other repository are not roots here.
+- Each loose copy must record its store, because the parser reads loose bodies from one `objects` directory.
 
 ### Records to change
 

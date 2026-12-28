@@ -2,6 +2,12 @@
 
 The newest changes are first. `#n` is a pull request. A hash is a commit from before the first pull request.
 
+## Unreleased
+
+### Bugs fixed
+
+- `init` on a repository that uses the objects of another repository, for example after `git clone --shared` or `git clone --reference`, gave an incomplete result with no error. It now stops with an error (#29).
+
 ## 0.2.0 (2026-12-27)
 
 This release corrects wrong results for linked work trees and for truncated packs.
