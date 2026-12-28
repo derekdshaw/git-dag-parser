@@ -57,6 +57,16 @@ pub(crate) fn common_dir(git_dir: &Path) -> Result<PathBuf> {
     Ok(common)
 }
 
+/// The directory with the objects of the repository `git_dir`, if the parser
+/// can read all of them. Each function that reads the object store starts
+/// here.
+pub(crate) fn checked_git_dir(git_dir: &Path) -> Result<PathBuf> {
+    let common_dir = common_dir(git_dir)?;
+    check_object_format(&common_dir)?;
+    check_alternates(&common_dir)?;
+    Ok(common_dir)
+}
+
 /// Name and directory of each linked worktree. The name is as in Git's name
 /// for the `HEAD` of another worktree, `worktrees/<name>/HEAD`.
 pub(crate) fn linked_worktrees(common_dir: &Path) -> Result<Vec<(Vec<u8>, PathBuf)>> {
