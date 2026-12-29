@@ -48,10 +48,11 @@ The library, in `crates/git-dag-parser-core`:
 
 | File | Contents |
 |---|---|
-| `src/repo.rs` | `find_git_dir`, which finds the Git directory of a repository, `check_object_format`, which stops the parse of a SHA-256 repository, and `check_alternates`, which stops the parse of a repository that uses the objects of another one. |
+| `src/repo.rs` | `find_git_dir`, which finds the Git directory of a repository, `check_object_format`, which stops the parse of a SHA-256 repository, and `check_alternates`, which stops the parse of a repository that uses the objects of another one. `checked_git_dir` does all these checks for `parse_objects` and `visit_groups`. |
 | `src/parser/mod.rs` | `parse_objects`: pass 1, pass 2, and the last steps. |
 | `src/parser/scan.rs` | Pass 1. |
 | `src/parser/bodies.rs` | Pass 2: the work queue, the workers, and the merge of their results. |
+| `src/parser/groups.rs` | `visit_groups`: the bodies of objects in the order of the caller. |
 | `src/parser/work.rs` | The delta families of a pack, the work units, and the size of a unit. |
 | `src/parser/pack.rs` | Pack index files, pack entry headers, zlib streams, deltas, and `PackReader`. |
 | `src/parser/delta_cache.rs` | The delta cache, the request times of the bases, and the simulation of the cache in pass 1. |
@@ -254,6 +255,30 @@ The parser reads index versions 2, 3, and 4. In version 3 and 4, an entry with t
 | `pass1`, `pass2` | The time of pass 1 and of pass 2. |
 
 The `CommitRaw` records are not in the result. After the last steps, each `Commit` has its tree, parents, and commit time as indices and values.
+
+## Reads in the order of the caller
+
+`visit_groups` is for other programs that use the library, for example an importer. The parse does not use it, and `init` does not use it.
+
+An importer needs the file contents, which pass 2 does not read. It also needs them in history order: each version of a file after the version that it replaces. The work units of pass 2 follow the delta families, so they do not have that order.
+
+The caller gives groups of hashes. `visit_groups` does these steps:
+
+1. It does the same checks of the repository as `parse_objects`, and it does pass 1.
+2. It finds the primary copy of each hash. An unknown hash stops the call before the first visit.
+3. Each thread takes the next group from a shared counter. Thus the groups start in the order of the caller. With `par_iter`, they do not, because `rayon` splits the list in halves.
+4. The thread makes one `PackReader` for each pack that has objects of the group. Each reader knows its reads, in the order of the group. The thread takes each body from the correct reader, or from its loose file.
+
+The delta caches of all threads together stay within `delta_cache_limit`. The caches of one thread share its part.
+
+Measured for linux, on 32 threads with a limit of 1 GiB, one run:
+
+| Read | Objects | Groups | Time without pass 1 |
+|---|---|---|---|
+| All blobs, in history order | 3,247,313 | 149,575 | 8.0 s |
+| All commits, in hash order | 1,507,199 | 1,472 | 0.4 s |
+
+Pass 1 took 8 s to 9.5 s in each call. The SHA-1 of each blob, commit, and tag was correct.
 
 ## Attribution
 

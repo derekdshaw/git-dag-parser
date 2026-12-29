@@ -1,6 +1,7 @@
 mod bodies;
 mod content;
 mod delta_cache;
+mod groups;
 mod index;
 mod loose;
 mod pack;
@@ -20,6 +21,7 @@ use crate::repo;
 use content::CommitRaw;
 
 pub use delta_cache::DeltaCacheStats;
+pub use groups::visit_groups;
 
 /// Target of the `info` events that report the progress of pass 2. The
 /// parser draws no progress bar; a subscriber can draw one from these
@@ -84,9 +86,7 @@ pub fn parse_objects(git_dir: &Path) -> Result<ParseResult> {
 /// the same for each worktree: it has the `HEAD`, reflog and index of all of
 /// them, because `git gc` keeps the objects of all of them.
 pub fn parse_objects_with(git_dir: &Path, options: &ParseOptions) -> Result<ParseResult> {
-    let git_dir = &repo::common_dir(git_dir)?;
-    repo::check_object_format(git_dir)?;
-    repo::check_alternates(git_dir)?;
+    let git_dir = &repo::checked_git_dir(git_dir)?;
     let mut scanned = scan::scan_repository(git_dir)?;
     let pass1 = scanned.elapsed;
     let bodies::Bodies {

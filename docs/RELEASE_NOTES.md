@@ -4,6 +4,10 @@ The newest changes are first. `#n` is a pull request. A hash is a commit from be
 
 ## Unreleased
 
+### Features
+
+- The library has a new function, `visit_groups`. It reads the full bodies of objects of any kind, also of blobs, in the order of the caller. An importer can thus read each version of a file after the version that it replaces. The program does not use it (#30).
+
 ### Bugs fixed
 
 - `init` on a repository that uses the objects of another repository, for example after `git clone --shared` or `git clone --reference`, gave an incomplete result with no error. It now stops with an error (#29).

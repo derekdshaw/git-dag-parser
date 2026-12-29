@@ -193,17 +193,29 @@ fn read_pack_unit(
     for pos in reads {
         let id = copies[pos].object();
         let hash = scan.container.hash_of(id);
-        let body = reader.read(pos).with_context(|| {
-            format!(
-                "Failed to inflate {} at offset {} of {}",
-                hex(&hash),
-                copies[pos].offset().unwrap_or(0),
-                open.file.pack.name
-            )
-        })?;
+        let body = read_packed(scan, open, &mut reader, open.first_copy + pos)?;
         parsed.add(id, &hash, body, &scan.index)?;
     }
     Ok(reader.stats())
+}
+
+/// The body of the copy at position `copy` of `container.copies`, from
+/// `reader`, which reads its pack `open`
+pub(super) fn read_packed<'r>(
+    scan: &Scan,
+    open: &OpenPack,
+    reader: &'r mut PackReader,
+    copy: usize,
+) -> Result<&'r [u8]> {
+    reader.read(copy - open.first_copy).with_context(|| {
+        let copy = &scan.container.copies[copy];
+        format!(
+            "Failed to inflate {} at offset {} of {}",
+            hex(&scan.container.hash_of(copy.object())),
+            copy.offset().unwrap_or(0),
+            open.file.pack.name
+        )
+    })
 }
 
 /// Read the loose objects of the copies at `positions` into `parsed`
@@ -216,21 +228,29 @@ fn read_loose_unit(
     for &pos in positions {
         let id = scan.container.copies[pos].object();
         let hash = scan.container.hash_of(id);
-        let path = loose_path(objects_dir, &hash);
-        let (kind, body) = read_loose_object(&path)
-            .with_context(|| format!("Failed to read loose object {}", hex(&hash)))?;
-        if kind != id.kind() {
-            return Err(ParseError::InvalidObjectFormat(format!(
-                "loose object {} is a {} but was scanned as a {}",
-                hex(&hash),
-                kind.name(),
-                id.kind().name()
-            ))
-            .into());
-        }
+        let body = read_loose(scan, objects_dir, pos)?;
         parsed.add(id, &hash, &body, &scan.index)?;
     }
     Ok(())
+}
+
+/// The body of the loose copy at position `copy` of `container.copies`
+pub(super) fn read_loose(scan: &Scan, objects_dir: &Path, copy: usize) -> Result<Vec<u8>> {
+    let id = scan.container.copies[copy].object();
+    let hash = scan.container.hash_of(id);
+    let path = loose_path(objects_dir, &hash);
+    let (kind, body) = read_loose_object(&path)
+        .with_context(|| format!("Failed to read loose object {}", hex(&hash)))?;
+    if kind != id.kind() {
+        return Err(ParseError::InvalidObjectFormat(format!(
+            "loose object {} is a {} but was scanned as a {}",
+            hex(&hash),
+            kind.name(),
+            id.kind().name()
+        ))
+        .into());
+    }
+    Ok(body)
 }
 
 /// What the bodies one worker reads give, before it goes into the
